@@ -158,6 +158,14 @@ public class JSONObject {
     public static final Object NULL = new Null();
 
     /**
+     * The maximum number of characters a numeric literal may have to be
+     * converted to a number, and the maximum number of decimal digits of a
+     * BigInteger produced from a BigDecimal. Longer numbers are not converted,
+     * as converting them could stall the thread or exhaust memory.
+     */
+    private static final int MAX_NUMBER_LENGTH = 1000;
+
+    /**
      * Construct an empty JSONObject.
      */
     public JSONObject() {
@@ -1227,7 +1235,7 @@ public class JSONObject {
             return (BigInteger) val;
         }
         if (val instanceof BigDecimal){
-            return ((BigDecimal) val).toBigInteger();
+            return bigDecimalToBigInteger((BigDecimal) val, defaultValue);
         }
         if (val instanceof Double || val instanceof Float){
             if (!numberIsFinite((Number)val)) {
@@ -1248,12 +1256,39 @@ public class JSONObject {
             // that type cast support that may truncate the decimal.
             final String valStr = val.toString();
             if(isDecimalNotation(valStr)) {
-                return new BigDecimal(valStr).toBigInteger();
+                return bigDecimalToBigInteger(new BigDecimal(valStr), defaultValue);
             }
             return new BigInteger(valStr);
         } catch (Exception e) {
             return defaultValue;
         }
+    }
+
+    /**
+     * Truncates a BigDecimal to a BigInteger without materialising an integer
+     * whose decimal representation would exceed MAX_NUMBER_LENGTH digits.
+     * A short exponent literal such as <code>1e100000000</code> is stored
+     * compactly as a BigDecimal, but {@link BigDecimal#toBigInteger()} would
+     * expand it to ~100 000 000 digits, stalling the thread or exhausting
+     * memory (CVE-2026-59171).
+     *
+     * @param bd value to convert
+     * @param defaultValue value to return if the integer part is too long.
+     * @return BigInteger conversion of the value, or the defaultValue if its
+     *          integer part exceeds MAX_NUMBER_LENGTH digits.
+     */
+    private static BigInteger bigDecimalToBigInteger(BigDecimal bd, BigInteger defaultValue) {
+        final long integerDigits = (long) bd.precision() - bd.scale();
+        if (integerDigits > MAX_NUMBER_LENGTH) {
+            return defaultValue;
+        }
+        if (integerDigits <= 0) {
+            // |bd| < 1, so the truncated value is zero. toBigInteger() would
+            // still compute 10^scale, which is just as costly for a short
+            // literal like 1e-100000000.
+            return BigInteger.ZERO;
+        }
+        return bd.toBigInteger();
     }
 
     /**
@@ -2270,7 +2305,8 @@ public class JSONObject {
      *
      * @param string
      *            A String. can not be null.
-     * @return A simple JSON value.
+     * @return A simple JSON value. If the string represents a number that is
+     *         too large, a string will be returned.
      * @throws NullPointerException
      *             Thrown if the string is null.
      */
@@ -2300,7 +2336,9 @@ public class JSONObject {
         char initial = string.charAt(0);
         if ((initial >= '0' && initial <= '9') || initial == '-') {
             try {
-                return stringToNumber(string);
+                if (string.length() <= MAX_NUMBER_LENGTH) {
+                    return stringToNumber(string);
+                }
             } catch (Exception ignore) {
             }
         }
